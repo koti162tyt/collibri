@@ -815,6 +815,12 @@ def launch_spec(spec: config.ModuleSpec) -> dict:
     # Модуль сам объявляет, нужен ли ему локальный порт.
     env["PANEL_MODULE_HOST"] = "127.0.0.1"
 
+    # Адрес шины взаимодействия и внутренний токен. По ним модуль зовёт
+    # соседей и публикует события через панель — админских токенов он не
+    # получает и управлять панелью не может.
+    env["PANEL_URL"] = config.panel_url()
+    env["PANEL_INTERNAL_TOKEN"] = config.internal_link_token()
+
     if manifest.get("web"):
         port = reserve_local_port(spec.key)
         env["PANEL_MODULE_PORT"] = str(port)

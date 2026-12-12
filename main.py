@@ -23,6 +23,7 @@ import yaml
 from flask import Flask, Response, jsonify, request
 
 from core import config as core_config
+from core import link as core_link
 from core import modules as core_modules
 from core import proxy as core_proxy
 from core import ui as ui_mod
@@ -97,6 +98,12 @@ manager = ModuleManager(
     supervisor=SUPERVISOR,
     on_log=_module_log,
     index_of=_index_of,
+)
+
+# Шина взаимодействия модулей: события, общее состояние, вызовы соседей.
+# Состояние кладём рядом с каталогом клонов, чтобы не попадало в git.
+link_bus = core_link.LinkBus(
+    state_path=core_config.MODULES_DIR.parent / "link-state.json"
 )
 
 
@@ -582,6 +589,209 @@ def module_proxy(key: str, subpath: str):
         port = core_modules.reserve_local_port(key)
 
     return core_proxy.proxy_request(port, subpath)
+
+
+# ============================================================
+# ШИНА ВЗАИМОДЕЙСТВИЯ МОДУЛЕЙ
+# ============================================================
+def _link_auth_failed() -> Response | None:
+    """Проверяет внутренний токен модуля. None — доступ разрешён."""
+    token = request.headers.get("X-Panel-Token") or request.args.get("panel_token")
+    if core_link.check_token(token):
+        return None
+    if _has_perm("view"):
+        # Админ панели тоже может смотреть шину — удобно для отладки.
+        return None
+    return jsonify({"error": "forbidden: нужен X-Panel-Token"}), 403
+
+
+def _link_source() -> str:
+    """Ключ модуля, от имени которого пришёл запрос."""
+    return (request.headers.get("X-Panel-Module") or request.args.get("from") or "").strip()
+
+
+@app.route("/link/peers")
+def link_peers():
+    """Реестр модулей для обнаружения: кто есть и где его интерфейс."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    rows = _module_rows()
+    peers = []
+    for row in rows:
+        if "key" not in row:
+            continue
+        peers.append({
+            "key": row["key"],
+            "name": row.get("name") or row["key"],
+            "description": row.get("description") or "",
+            "state": row.get("state"),
+            "web": bool(row.get("web")),
+            "web_path": row.get("web_path") or "",
+            "call_path": f"/link/call/{row['key']}",
+        })
+
+    return jsonify({"peers": peers, "count": len(peers)})
+
+
+@app.route("/link/call/<key>/", defaults={"subpath": ""},
+           methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+@app.route("/link/call/<key>/<path:subpath>",
+           methods=["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])
+def link_call(key: str, subpath: str):
+    """Вызов соседнего модуля через панель.
+
+    Модуль A не знает порт модуля B: он зовёт панель, а панель
+    переправляет запрос на локальный порт B.
+    """
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    try:
+        declared = {spec.key: spec for spec in core_config.module_specs()}
+    except core_config.ConfigError as e:
+        return jsonify({"error": str(e)}), 500
+
+    if key not in declared:
+        return jsonify({"error": f"нет модуля {key!r}"}), 404
+
+    # Модуль без web: true порт не получает и обслуживать нечего.
+    spec = declared[key]
+    try:
+        manifest = core_modules.read_manifest(core_modules.module_dir(spec))
+    except core_modules.ModuleError as e:
+        return jsonify({"error": str(e)}), 500
+
+    if not manifest.get("web"):
+        return jsonify({
+            "error": f"модуль {key!r} не объявляет веб-интерфейс "
+                     "(в его module.yaml нужен web: true)"
+        }), 409
+
+    port = core_modules.local_port(key)
+    if port is None:
+        # Порт закрепляется за модулем заранее, поэтому его можно выдать и
+        # до первого старта соседа: прокси вернёт понятную ошибку, если
+        # модуль ещё не слушает.
+        port = core_modules.reserve_local_port(key)
+
+    source = _link_source()
+    if source and source != key:
+        print(f"[link] {source} → {key}/{subpath}", flush=True)
+
+    return core_proxy.proxy_request(port, subpath)
+
+
+@app.route("/link/events", methods=["POST"])
+def link_events_publish():
+    """Публикует событие в шину."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    data = request.get_json(silent=True) or {}
+    topic = str(data.get("topic") or "").strip()
+    if not topic:
+        return jsonify({"error": "нужен topic"}), 400
+
+    try:
+        event = link_bus.events.publish(
+            topic,
+            data.get("payload"),
+            source=_link_source() or data.get("source"),
+        )
+    except core_link.LinkError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify({"published": event}), 201
+
+
+@app.route("/link/events")
+def link_events_read():
+    """Забирает события новее курсора."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    try:
+        cursor = int(request.args.get("since") or 0)
+    except ValueError:
+        cursor = 0
+
+    topics_raw = (request.args.get("topics") or "").strip()
+    topics = [t.strip() for t in topics_raw.split(",") if t.strip()] or None
+
+    try:
+        limit = max(1, min(500, int(request.args.get("limit") or 100)))
+    except ValueError:
+        limit = 100
+
+    return jsonify(link_bus.events.since(cursor, topics=topics, limit=limit))
+
+
+@app.route("/link/state")
+@app.route("/link/state/<namespace>", defaults={"key": None})
+@app.route("/link/state/<namespace>/<key>")
+def link_state_get(namespace: str | None = None, key: str | None = None):
+    """Читает общее состояние: всё, неймспейс или конкретный ключ."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    if namespace is None:
+        return jsonify({"namespaces": link_bus.state.namespaces()})
+
+    try:
+        value = link_bus.state.get(namespace, key)
+    except core_link.LinkError as e:
+        return jsonify({"error": str(e)}), 404
+
+    return jsonify({"namespace": namespace, "key": key, "value": value})
+
+
+@app.route("/link/state/<namespace>/<key>", methods=["PUT", "POST"])
+def link_state_put(namespace: str, key: str):
+    """Пишет значение в общее состояние."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    data = request.get_json(silent=True)
+    if data is None:
+        return jsonify({"error": "нужно JSON-тело со значением"}), 400
+
+    value = data.get("value") if isinstance(data, dict) and "value" in data else data
+
+    try:
+        saved = link_bus.state.put(namespace, key, value)
+    except core_link.LinkError as e:
+        return jsonify({"error": str(e)}), 413
+
+    return jsonify(saved)
+
+
+@app.route("/link/state/<namespace>", methods=["DELETE"],
+           defaults={"key": None})
+@app.route("/link/state/<namespace>/<key>", methods=["DELETE"])
+def link_state_delete(namespace: str, key: str | None):
+    """Удаляет ключ или весь неймспейс."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+
+    removed = link_bus.state.delete(namespace, key)
+    return jsonify({"removed": removed}), (200 if removed else 404)
+
+
+@app.route("/link/summary")
+def link_summary():
+    """Сводка шины: события и имена состояния."""
+    denied = _link_auth_failed()
+    if denied is not None:
+        return denied
+    return jsonify(link_bus.summary())
 
 
 @app.route("/api/logs.json")

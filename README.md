@@ -221,6 +221,45 @@ HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 
 Модуль без `web: true` порт не получает и наружу ничего не отдаёт.
 
+## Взаимодействие модулей
+
+Модули не общаются напрямую и не знают портов соседей. Всё идёт через
+панель: она одновременно брокер вызовов, реестр обнаружения, очередь
+событий и общее хранилище.
+
+```
+модуль A ──► панель ──► модуль B
+```
+
+Модуль получает в окружении `PANEL_URL` и `PANEL_INTERNAL_TOKEN`. Для
+работы с шиной есть клиент без зависимостей — скопируй `core/link_client.py`
+в модуль как `link.py`:
+
+```python
+from link import Link
+
+link = Link()
+
+# кто есть рядом
+for peer in link.peers():
+    print(peer["key"], peer["state"])
+
+# вызвать соседа
+stats = link.call("relay-module", "/stats")
+print(stats.json())
+
+# сообщить о событии
+link.publish("order.created", {"id": 42})
+
+# забрать новые события по курсору
+result = link.events(since=0, topics=["order.created"])
+
+# общее состояние
+link.state_put("shared", "version", 3)
+```
+
+Подробности и ограничения — в [GUIDE-module.md](GUIDE-module.md#8-взаимодействие-модулей).
+
 ## Переменные окружения
 
 | Переменная | Назначение |
@@ -285,6 +324,14 @@ updates:
 | `/api/modules.json` | GET | состояние модулей для автообновления |
 | `/api/logs.json?key=<key>` | GET | последние строки лога модуля |
 | `/m/<key>/...` | ANY | прокси к веб-интерфейсу модуля (если у него `web: true`) |
+| `/link/peers` | GET | реестр модулей для обнаружения |
+| `/link/call/<key>/<path>` | ANY | вызов соседнего модуля через панель |
+| `/link/events` | POST/GET | публикация и чтение событий |
+| `/link/state/<ns>/<key>` | GET/PUT/DELETE | общее состояние модулей |
+| `/link/summary` | GET | сводка шины |
+
+Маршруты `/link/*` закрыты внутренним токеном: модули получают его в
+окружении (`PANEL_INTERNAL_TOKEN`), админ панели проходит по своему.
 | `/module/<key>/enable` | POST | включить модуль на ходу |
 | `/module/<key>/disable` | POST | выключить модуль, не трогая соседей |
 | `/module/<key>/restart` | POST | перезапустить один модуль |

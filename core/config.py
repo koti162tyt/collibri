@@ -357,6 +357,36 @@ def module_specs() -> list[ModuleSpec]:
     return specs
 
 
+def panel_url() -> str:
+    """Адрес панели для модулей: куда обращаться к шине взаимодействия.
+
+    Модули живут на той же машине, поэтому по умолчанию loopback и порт
+    панели. На хостинге с публичным адресом берём его, если задан.
+    """
+    explicit = (os.getenv("PANEL_URL") or "").strip()
+    if explicit:
+        return explicit.rstrip("/")
+
+    public = (os.getenv("RENDER_EXTERNAL_URL") or os.getenv("SELF_URL") or "").strip()
+    if public:
+        return public.rstrip("/")
+
+    server = server_config()
+    return f"http://127.0.0.1:{server['port']}"
+
+
+def internal_link_token() -> str:
+    """Внутренний токен шины.
+
+    Один и тот же для панели и её модулей: панель генерирует его при
+    старте, если не задан в окружении, и передаёт модулям. Отдельный от
+    ADMIN_TOKEN_*: модуль не должен уметь управлять панелью.
+    """
+    from . import link
+
+    return link.internal_token()
+
+
 def update_interval() -> float:
     """Как часто проверять обновления модулей в git. 0 — выключить."""
     raw = (os.getenv("MODULES_UPDATE_INTERVAL") or "").strip()
