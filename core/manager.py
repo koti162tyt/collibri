@@ -60,6 +60,8 @@ class ModuleRuntime:
         # Веб-интерфейс модуля: слушает локальный порт, панель проксирует.
         self.web = False
         self.web_path = ""
+        # public: true — прокси без админского токена, для внешних клиентов.
+        self.public = False
         # Клонирование: если оно ещё ни разу не удалось, надо повторять с
         # нарастающей паузой. На free Render первый clone может упасть из-за
         # сети, и модуль обязан подняться сам, когда сеть вернётся.
@@ -96,6 +98,7 @@ class ModuleRuntime:
             "update_available": self.update_available,
             "web": self.web,
             "web_path": self.web_path,
+            "public": self.public,
         }
 
 
@@ -265,6 +268,7 @@ class ModuleManager:
             rt.env_declared = declared
             rt.web = bool(launch.get("web"))
             rt.web_path = launch.get("web_path") or ""
+            rt.public = bool(launch.get("public"))
 
         if missing_env:
             print(

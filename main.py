@@ -291,6 +291,7 @@ def _module_rows() -> list[dict]:
             "update_available": rt.get("update_available", False),
             "web": rt.get("web", False),
             "web_path": rt.get("web_path") or "",
+            "public": rt.get("public", False),
             "web_port": core_modules.local_port(spec.key),
             "cloned": (directory / ".git").is_dir(),
         }
@@ -564,11 +565,12 @@ def module_proxy(key: str, subpath: str):
     """Проксирует запрос веб-интерфейсу модуля на его локальный порт.
 
     Модули не занимают внешний порт: единственный вход — эта панель.
-    """
-    if not _has_perm("view"):
-        return jsonify({"error": "forbidden"}), 403
 
-    # Сначала проверяем, что модуль вообще объявлен и просит веб-интерфейс.
+    Модуль с `public: true` в манифесте доступен без админского токена:
+    так ходят внешние клиенты со своей авторизацией — OpenAI-совместимые
+    шлюзы, вебхуки. Остальные модули закрыты токеном панели.
+    """
+    # Сначала проверяем, что модуль объявлен: это нужно и для публичных.
     try:
         declared = {spec.key: spec for spec in core_config.module_specs()}
     except core_config.ConfigError as e:
@@ -581,6 +583,17 @@ def module_proxy(key: str, subpath: str):
             status=404,
             mimetype="text/plain",
         )
+
+    # Публичность берём из манифеста модуля.
+    public = False
+    try:
+        manifest = core_modules.read_manifest(core_modules.module_dir(spec))
+        public = bool(manifest.get("public"))
+    except core_modules.ModuleError:
+        public = False
+
+    if not public and not _has_perm("view"):
+        return jsonify({"error": "forbidden"}), 403
 
     port = core_modules.local_port(key)
     if port is None:

@@ -836,6 +836,10 @@ def launch_spec(spec: config.ModuleSpec) -> dict:
         "required_missing": required_missing,
         "web_path": route,
         "web": bool(manifest.get("web")),
+        # public: true — прокси панели отдаёт модуль без админского токена.
+        # Нужно шлюзам, к которым ходят внешние клиенты со своей
+        # авторизацией: OpenAI-совместимые API, вебхуки.
+        "public": bool(manifest.get("public")),
     }
 
 
