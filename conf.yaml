@@ -44,7 +44,7 @@
 modules:
     - repo: https://github.com/koti162tyt/ozernik-module.git
     - repo: https://github.com/koti162tyt/gh-tg-ai-module.git
-
+    - repo: https://github.com/koti162tyt/retro-slave-module.git
 # Каталог клонов модулей: по умолчанию modules/ внутри проекта.
 # Каталог исключён из git — клоны живут рядом с кодом, но не в коммитах.
 # Переопределяется переменной окружения BOT_MODULES_DIR.
