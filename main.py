@@ -601,7 +601,10 @@ def module_proxy(key: str, subpath: str):
         # его ещё не выдавали, выделяем сейчас — это безопасно.
         port = core_modules.reserve_local_port(key)
 
-    return core_proxy.proxy_request(port, subpath)
+    # force_stream=True: ответ всегда отдаётся потоком. Для обычных страниц
+    # это одно и то же, а для LLM-стримов и больших файлов — единственный
+    # способ не буферизовать всё тело в памяти панели.
+    return core_proxy.proxy_request(port, subpath, force_stream=True)
 
 
 # ============================================================
@@ -694,7 +697,8 @@ def link_call(key: str, subpath: str):
     if source and source != key:
         print(f"[link] {source} → {key}/{subpath}", flush=True)
 
-    return core_proxy.proxy_request(port, subpath)
+    # Межмодульные вызовы тоже стримятся: сосед может отдавать SSE.
+    return core_proxy.proxy_request(port, subpath, force_stream=True)
 
 
 @app.route("/link/events", methods=["POST"])
