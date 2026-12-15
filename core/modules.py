@@ -445,6 +445,14 @@ class EnvRequirement:
         Приоритет: значение из манифеста (с подстановкой ${...}) →
         переменная окружения раннера → default из манифеста.
         """
+        if self.is_pattern:
+            # Шаблон tg_bot_*: «нашлось» означает, что существует хотя бы
+            # одна переменная с этим префиксом.
+            matched = _match_env(environ, self.prefix)
+            if not matched:
+                return None, True
+            return ", ".join(sorted(matched)), False
+
         if self.value is not None:
             resolved, absent = _expand_env(self.value)
             if not absent:
@@ -459,6 +467,19 @@ class EnvRequirement:
 
         return None, True
 
+    @property
+    def is_pattern(self) -> bool:
+        """true, если имя — шаблон с «*», например tg_bot_*.
+
+        Тогда это не одна переменная, а префикс: ядро подставит все
+        переменные окружения, имена которых начинаются с tg_bot_.
+        """
+        return self.name.endswith("*") and len(self.name) > 1
+
+    @property
+    def prefix(self) -> str:
+        return self.name[:-1] if self.is_pattern else ""
+
     def to_dict(self) -> dict:
         return {
             "name": self.name,
@@ -467,7 +488,25 @@ class EnvRequirement:
             "description": self.description,
             "default": self.default,
             "has_value": self.value is not None,
+            "pattern": self.is_pattern,
         }
+
+
+def _match_env(environ: dict[str, str], prefix: str) -> dict[str, str]:
+    """Переменные окружения с указанным префиксом.
+
+    Сравнение без учёта регистра: на Windows имена всё равно хранятся в
+    верхнем регистре (TG_BOT_TOKEN), а в манифесте удобнее писать tg_bot_*.
+    Пустые значения не считаются: переменная есть, но токена в ней нет.
+    """
+    low = prefix.lower()
+    return {
+        key: value
+        for key, value in environ.items()
+        if isinstance(value, str)
+        and key.lower().startswith(low)
+        and value.strip()
+    }
 
 
 def env_requirements(manifest: dict) -> list[EnvRequirement]:
@@ -923,6 +962,19 @@ def _build_env(spec: config.ModuleSpec, manifest: dict) -> tuple[dict, list[str]
 
     # 1. Всё, что модуль объявил в module.yaml.
     for req in env_requirements(manifest):
+        if req.is_pattern:
+            # tg_bot_*: отдаём модулю ВСЕ переменные с этим префиксом
+            # целиком, а не только их имена. Сколько ботов будет —
+            # заранее неизвестно, поэтому захват по префиксу.
+            matched = _match_env(environ, req.prefix)
+            if not matched:
+                missing.append(req.name)
+                if req.required:
+                    required_missing.append(req.name)
+                continue
+            env.update(matched)
+            continue
+
         value, absent = req.resolve(environ)
         if absent:
             missing.append(req.name)
