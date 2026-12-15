@@ -742,6 +742,63 @@ def local_port(key: str) -> int | None:
         return _load_ports().get(key)
 
 
+# ============================================================
+# ЗАВИСИМОСТИ МЕЖДУ МОДУЛЯМИ
+# ============================================================
+def module_dependencies(manifest: dict) -> tuple[list[str], list[str]]:
+    """Читает зависимости модуля из манифеста.
+
+    requires — обязательные соседи: без них модуль не запускается.
+    recommends — желательные: без них модуль работает, но в панели видно
+    предупреждение.
+
+    Оба поля могут быть списком или строкой через запятую:
+        requires: [alpha, beta]
+        recommends: gamma
+    """
+    def _read(name: str) -> list[str]:
+        raw = manifest.get(name)
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            items = raw.replace(";", ",").split(",")
+        elif isinstance(raw, (list, tuple, set)):
+            items = list(raw)
+        else:
+            return []
+        return [str(item).strip() for item in items if str(item).strip()]
+
+    return _read("requires"), _read("recommends")
+
+
+def missing_dependencies(
+    manifest: dict,
+    declared: list[str],
+    running: list[str],
+    key: str | None = None,
+) -> dict:
+    """Каких соседей не хватает модулю.
+
+    declared — все объявленные в conf.yaml ключи;
+    running — те, что прямо сейчас работают.
+    """
+    requires, recommends = module_dependencies(manifest)
+
+    def _absent(items: list[str]) -> list[str]:
+        # Модуль не может зависеть сам от себя: такой ключ игнорируем.
+        return [
+            item for item in items
+            if item != key and (item not in declared or item not in running)
+        ]
+
+    return {
+        "requires": [k for k in requires if k != key],
+        "recommends": [k for k in recommends if k != key],
+        "missing_requires": _absent(requires),
+        "missing_recommends": _absent(recommends),
+    }
+
+
 def launch_spec(spec: config.ModuleSpec) -> dict:
     """Всё, что нужно супервизору: файл, рабочий каталог, подпись, env."""
     entry_path, manifest = find_entry(spec)
@@ -775,6 +832,10 @@ def launch_spec(spec: config.ModuleSpec) -> dict:
     # Модуль сам объявляет, что ему нужно: env в module.yaml. Значения вида
     # ${VAR} подставляются из окружения раннера, default берётся из манифеста.
     env, missing_env, required_missing = _build_env(spec, manifest)
+
+    # Объявленные зависимости от соседних модулей. Наличие модуля в conf.yaml
+    # менеджер проверяет сам; здесь только читаем списки.
+    requires, recommends = module_dependencies(manifest)
 
     if required_missing:
         raise ModuleError(
@@ -840,6 +901,9 @@ def launch_spec(spec: config.ModuleSpec) -> dict:
         # Нужно шлюзам, к которым ходят внешние клиенты со своей
         # авторизацией: OpenAI-совместимые API, вебхуки.
         "public": bool(manifest.get("public")),
+        # Зависимости от соседних модулей: менеджер ждёт их перед запуском.
+        "requires": requires,
+        "recommends": recommends,
     }
 
 

@@ -292,6 +292,10 @@ def _module_rows() -> list[dict]:
             "web": rt.get("web", False),
             "web_path": rt.get("web_path") or "",
             "public": rt.get("public", False),
+            "requires": rt.get("requires") or [],
+            "recommends": rt.get("recommends") or [],
+            "missing_requires": rt.get("missing_requires") or [],
+            "missing_recommends": rt.get("missing_recommends") or [],
             "web_port": core_modules.local_port(spec.key),
             "cloned": (directory / ".git").is_dir(),
         }

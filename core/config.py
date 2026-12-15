@@ -317,9 +317,19 @@ def save_enabled(keys: list[str]) -> None:
         raise ConfigError("conf.yaml: modules должен быть списком")
 
     want = set(keys)
-    for item in entries:
-        if isinstance(item, dict) and "key" in item:
-            item["enabled"] = str(item["key"]) in want
+    for index, item in enumerate(entries):
+        if not isinstance(item, dict):
+            continue
+        # Ключ может быть не задан явно: тогда он выводится из ссылки, как
+        # в module_specs(). Берём тот же способ, иначе переключение в панели
+        # не находит модуль и молча ставит enabled: false всем.
+        key = str(item.get("key") or "").strip()
+        if not key:
+            location = _opt_str(item.get("repo")) or _opt_str(item.get("path")) or ""
+            key = key_from_location(location)
+            if not key and "repo" in item:
+                key = key_from_location(str(item.get("repo") or ""))
+        item["enabled"] = key in want
 
     tmp = CONF_FILE.with_suffix(CONF_FILE.suffix + ".tmp")
     with tmp.open("w", encoding="utf-8") as f:

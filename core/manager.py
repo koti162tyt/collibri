@@ -62,6 +62,11 @@ class ModuleRuntime:
         self.web_path = ""
         # public: true — прокси без админского токена, для внешних клиентов.
         self.public = False
+        # Зависимости от соседних модулей: обязательные и рекомендуемые.
+        self.requires: list[str] = []
+        self.recommends: list[str] = []
+        self.missing_requires: list[str] = []
+        self.missing_recommends: list[str] = []
         # Клонирование: если оно ещё ни разу не удалось, надо повторять с
         # нарастающей паузой. На free Render первый clone может упасть из-за
         # сети, и модуль обязан подняться сам, когда сеть вернётся.
@@ -99,6 +104,10 @@ class ModuleRuntime:
             "web": self.web,
             "web_path": self.web_path,
             "public": self.public,
+            "requires": list(self.requires),
+            "recommends": list(self.recommends),
+            "missing_requires": list(self.missing_requires),
+            "missing_recommends": list(self.missing_recommends),
         }
 
 
@@ -269,11 +278,48 @@ class ModuleManager:
             rt.web = bool(launch.get("web"))
             rt.web_path = launch.get("web_path") or ""
             rt.public = bool(launch.get("public"))
+            rt.requires = list(launch.get("requires") or [])
+            rt.recommends = list(launch.get("recommends") or [])
 
         if missing_env:
             print(
                 f"[modules] {spec.key}: не заданы переменные окружения: "
                 + ", ".join(missing_env),
+                flush=True,
+            )
+
+        # Зависимости от соседних модулей: без обязательных соседей модуль
+        # не запускаем, он ждёт их появления. Рекомендуемые только
+        # отмечаем — модуль работает и без них.
+        with self._lock:
+            running = {k for k, r in self._runtimes.items() if r.state == "running"}
+        missing_requires = [
+            key for key in rt.requires if key != spec.key and key not in running
+        ]
+        missing_recommends = [
+            key for key in rt.recommends if key != spec.key and key not in running
+        ]
+
+        with self._lock:
+            rt.missing_requires = missing_requires
+            rt.missing_recommends = missing_recommends
+
+        if missing_requires:
+            with self._lock:
+                rt.state = "waiting"
+                rt.last_error = (
+                    "ждёт соседние модули: " + ", ".join(missing_requires)
+                )
+            print(
+                f"[modules] {spec.key}: ждёт соседей — {', '.join(missing_requires)}",
+                flush=True,
+            )
+            return {**sync_report, "waiting": True, "missing_requires": missing_requires}
+
+        if missing_recommends:
+            print(
+                f"[modules] {spec.key}: не запущены рекомендуемые соседи: "
+                + ", ".join(missing_recommends),
                 flush=True,
             )
 
@@ -414,6 +460,27 @@ class ModuleManager:
                 started.append(key)
                 continue
 
+            if rt.state == "waiting":
+                # Ждёт соседей: пробуем, только если они могли подняться.
+                with self._lock:
+                    running = {
+                        k for k, r in self._runtimes.items() if r.state == "running"
+                    }
+                still_missing = [
+                    dep for dep in rt.requires
+                    if dep != key and dep not in running
+                ]
+                if still_missing:
+                    with self._lock:
+                        rt.missing_requires = still_missing
+                        rt.last_error = (
+                            "ждёт соседние модули: " + ", ".join(still_missing)
+                        )
+                    continue
+                self.start_module(wanted[key], do_sync=False)
+                started.append(key)
+                continue
+
             if rt.state in ("failed", "stopped") and rt.auto_start_blocked:
                 # Модуль упал или завершился сам: автоматически не воскрешаем,
                 # иначе падение в цикле будет держать панель в вечном рестарте.
@@ -427,7 +494,93 @@ class ModuleManager:
             self.stop_module(key)
             stopped.append(key)
 
-        return {"started": started, "stopped": stopped, "error": None}
+        # Сосед остановился — зависимые от него тоже должны остановиться,
+        # чтобы не остаться с битыми вызовами. Их остановим и переведём
+        # в ожидание: реконсилер поднимет, когда сосед вернётся.
+        cascaded = self._stop_dependents(set(wanted))
+        stopped.extend(cascaded)
+
+        self._refresh_missing_deps()
+
+        return {
+            "started": started,
+            "stopped": stopped,
+            "error": None,
+            "waiting": [
+                k for k, r in self.snapshot().items() if r.get("state") == "waiting"
+            ],
+        }
+
+    def _refresh_missing_deps(self) -> None:
+        """Пересчитывает отсутствующих соседей у всех модулей.
+
+        Иначе поля остались бы с момента запуска: сосед мог появиться или
+        пропасть уже после того, как модуль стартовал.
+        """
+        with self._lock:
+            running = {
+                k for k, r in self._runtimes.items() if r.state == "running"
+            }
+            items = list(self._runtimes.items())
+
+        for key, rt in items:
+            missing_req = [dep for dep in rt.requires if dep != key and dep not in running]
+            missing_rec = [dep for dep in rt.recommends if dep != key and dep not in running]
+            with self._lock:
+                rt.missing_requires = missing_req
+                rt.missing_recommends = missing_rec
+
+    def _stop_dependents(self, wanted: set[str]) -> list[str]:
+        """Останавливает модули, у которых обязательный сосед не работает.
+
+        Возвращает ключи остановленных. Модуль встаёт в состояние waiting —
+        реконсилер поднимет его обратно, когда сосед вернётся.
+        """
+        with self._lock:
+            runtime_items = list(self._runtimes.items())
+
+        # Кого трогать: только работающие модули с зависимостями.
+        for key, rt in runtime_items:
+            if rt.state not in ("running", "starting", "restarting"):
+                continue
+            if not rt.requires:
+                continue
+
+            with self._lock:
+                running = {
+                    k for k, r in self._runtimes.items()
+                    if r.state == "running" and k != key
+                }
+
+            missing = [
+                dep for dep in rt.requires
+                if dep != key and dep not in running
+            ]
+            if not missing:
+                continue
+
+            print(
+                f"[modules] {key}: сосед недоступен ({', '.join(missing)}) — "
+                "останавливаю и жду",
+                flush=True,
+            )
+            self.stop_module(key)
+            with self._lock:
+                rt = self._runtimes.get(key)
+                if rt is not None:
+                    # Не блокируем автозапуск: это не падение модуля,
+                    # а ожидание соседа. Реконсилер поднимет его сам.
+                    rt.auto_start_blocked = False
+                    rt.state = "waiting"
+                    rt.missing_requires = missing
+                    rt.last_error = (
+                        "ждёт соседние модули: " + ", ".join(missing)
+                    )
+
+        return [
+            k for k, r in self.snapshot().items()
+            if r.get("state") == "waiting"
+        ]
 
     # --------------------------------------------------------
     # обновления из git

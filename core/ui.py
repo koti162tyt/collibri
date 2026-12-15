@@ -98,6 +98,7 @@ code {
 .state { font-weight: 600; white-space: nowrap; }
 .state-running { color: var(--ok-color); }
 .state-starting, .state-restarting { color: var(--warn-color); }
+.state-waiting { color: var(--warn-color); }
 .state-failed { color: var(--danger-color); }
 .state-stopped { color: var(--muted); }
 .details { color: var(--muted); font-size: 0.82rem; }
@@ -313,6 +314,7 @@ STATE_LABELS = {
     "running": "работает",
     "starting": "запускается",
     "restarting": "перезапускается",
+    "waiting": "ждёт соседей",
     "failed": "ошибка",
     "stopped": "остановлен",
 }
@@ -373,6 +375,35 @@ def _web_html(row: dict) -> str:
     )
 
 
+def _deps_html(row: dict) -> str:
+    """Зависимости модуля от соседей: обязательные и рекомендуемые."""
+    requires = row.get("requires") or []
+    recommends = row.get("recommends") or []
+    if not requires and not recommends:
+        return ""
+
+    missing_req = set(row.get("missing_requires") or [])
+    missing_rec = set(row.get("missing_recommends") or [])
+
+    items = []
+    for name in requires:
+        css = "env-missing" if name in missing_req else "env-ok"
+        state = "не работает" if name in missing_req else "работает"
+        items.append(
+            f'<span class="{css}" title="обязательный сосед: {state}">'
+            f'{esc(name)}</span>'
+        )
+    for name in recommends:
+        css = "env-missing" if name in missing_rec else "env-ok"
+        state = "не работает" if name in missing_rec else "работает"
+        items.append(
+            f'<span class="{css}" title="рекомендуемый сосед: {state}">'
+            f'{esc(name)}?</span>'
+        )
+
+    return '<div class="env-list">' + " ".join(items) + "</div>"
+
+
 def _env_list_html(row: dict) -> str:
     """Список переменных, которые модуль объявил в module.yaml."""
     declared = row.get("env_declared") or []
@@ -424,6 +455,7 @@ def module_row(row: dict) -> str:
     env_html = _env_list_html(row)
     update_html = _update_html(row)
     web_html = _web_html(row)
+    deps_html = _deps_html(row)
 
     return f"""
       <tr data-key="{esc(row['key'])}">
@@ -437,6 +469,7 @@ def module_row(row: dict) -> str:
           {error}
           {update_html}
           {web_html}
+          {deps_html}
           {env_html}
         </td>
         <td class="details">
