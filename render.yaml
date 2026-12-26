@@ -24,6 +24,13 @@ services:
         sync: false
       - key: OPENROUTER_API_KEY
         sync: false
+      # collibri-library: доступ к приватному репозиторию с файлами библиотеки.
+      - key: LIBRARY_GITHUB_TOKEN
+        sync: false
+      - key: LIBRARY_REPO
+        sync: false
+      - key: LIBRARY_UPLOAD_KEY
+        sync: false
       # Git нужен для клонирования модулей при старте.
       - key: PYTHONUNBUFFERED
         value: "1"
