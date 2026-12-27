@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -147,6 +148,35 @@ def wait_for(predicate, timeout=90, interval=1.0):
     return modules_state()
 
 
+def listener_pid(port: int) -> str:
+    """PID процесса, слушающего порт.
+
+    Windows — PowerShell (Get-NetTCPConnection); Linux — ss или lsof.
+    Нужен, чтобы убедиться, что панель не перезапускалась при переключениях.
+    """
+    if os.name == "nt":
+        return subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-NetTCPConnection -LocalPort {port} -State Listen).OwningProcess"],
+            capture_output=True, text=True,
+        ).stdout.strip()
+
+    for args in (["ss", "-ltnp", f"sport = :{port}"], ["lsof", "-ti", f"tcp:{port}"]):
+        try:
+            result = subprocess.run(args, capture_output=True, text=True)
+        except FileNotFoundError:
+            continue
+        if args[0] == "ss":
+            match = re.search(r"pid=(\d+)", result.stdout or "")
+            if match:
+                return match.group(1)
+        else:
+            lines = (result.stdout or "").strip().splitlines()
+            if lines:
+                return lines[0].strip()
+    return ""
+
+
 try:
     # --- панель поднимается ---
     ready = False
@@ -173,11 +203,7 @@ try:
           f"{state.get('alpha', {}).get('pid')} vs {state.get('beta', {}).get('pid')}")
 
     # --- горячее включение gamma без рестарта панели ---
-    panel_pid_before = subprocess.run(
-        ["powershell", "-NoProfile", "-Command",
-         f"(Get-NetTCPConnection -LocalPort {PORT} -State Listen).OwningProcess"],
-        capture_output=True, text=True,
-    ).stdout.strip()
+    panel_pid_before = listener_pid(PORT)
 
     status, _ = get("/module/gamma/enable", method="POST")
     check("enable отвечает 202/200", status in (200, 202), str(status))
@@ -200,11 +226,7 @@ try:
           state.get("gamma", {}).get("state") == "running", str(state.get("gamma")))
 
     check("панель не перезапускалась",
-          subprocess.run(
-              ["powershell", "-NoProfile", "-Command",
-               f"(Get-NetTCPConnection -LocalPort {PORT} -State Listen).OwningProcess"],
-              capture_output=True, text=True,
-          ).stdout.strip() == panel_pid_before,
+          listener_pid(PORT) == panel_pid_before,
           "PID слушателя изменился")
 
     status, body = get("/")
