@@ -1,0 +1,54 @@
+# CI Collibri: проверяет ядро и все модули из conf.yaml.
+#
+# Что делается:
+#   * компиляция ядра и его smoke_*.py (как локально: python smoke_*.py);
+#   * каждый модуль из conf.yaml клонируется и проверяется по контракту
+#     module.yaml → checks (команды запускаются в отдельном venv);
+#   * в репозиторий каждого модуля создаётся/обновляется одно issue с
+#     меткой ci и результатами прогона.
+#
+# Токен для issues: секрет CI_ISSUES_TOKEN — PAT с правом Issues: read and
+# write в репозиториях модулей. Встроенного GITHUB_TOKEN мало: он не имеет
+# доступа к другим репозиториям. Без секрета проверки идут, issues
+# пропускаются (шаг сам об этом напишет).
+#
+# Деплой не трогаем: Render сам забирает main.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Ночная проверка: модули живут в отдельных репозиториях и могут
+    # сломаться без коммита в ядре.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: core + modules (Python 3.12)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Забрать репозиторий ядра
+        uses: actions/checkout@v4
+
+      - name: Поставить Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Поставить зависимости ядра
+        run: python -m pip install -r requirements.txt
+
+      - name: Проверить ядро и модули, обновить issues
+        run: python ci_checks.py
+        env:
+          # PAT для issues в репозиториях модулей. Если секрета нет —
+          # проверки пройдут, issues пропустятся с сообщением в логе.
+          CI_ISSUES_TOKEN: ${{ secrets.CI_ISSUES_TOKEN }}

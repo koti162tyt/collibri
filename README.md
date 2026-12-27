@@ -486,6 +486,43 @@ python smoke_autoall.py   # автозапуск всех объявленных
 Все тесты работают на временных каталогах и не трогают `conf.yaml`
 и `modules/` проекта.
 
+## CI на GitHub Actions
+
+`.github/workflows/ci.yml` проверяет ядро и **все модули из `conf.yaml`**:
+запускает `smoke_*.py` и `ci_checks.py`. Для каждого модуля `ci_checks.py`
+клонирует репозиторий, поднимает отдельный venv, ставит зависимости и
+выполняет команды из поля `checks` его `module.yaml`:
+
+```yaml
+# module.yaml модуля
+checks:
+  - name: api
+    run: python ci_check.py
+ci_requirements: requirements-ci.txt   # необязательно, иначе requirements.txt
+```
+
+Если `checks` нет — модуль только компилируется (`compileall`), и это видно
+в issue как «нет поля checks». Если `checks` есть, но команда упала — модуль
+красный, вывод последних строк попадёт в issue.
+
+После прогона в **репозиторий каждого модуля** создаётся или обновляется
+одно issue с меткой `ci` и результатами. Токен для issues —
+`CI_ISSUES_TOKEN` (секрет репозитория ядра): PAT с правом
+`Issues: Read and write` в репозиториях модулей. Встроенного `GITHUB_TOKEN`
+недостаточно — он не видит другие репозитории. Без секрета проверки всё
+равно идут, issues пропускаются с сообщением в логе.
+
+Локально:
+
+```bash
+python ci_checks.py --core-only     # только ядро
+python ci_checks.py --no-issues     # модули без GitHub issues
+python ci_checks.py --module collibri-tg   # один модуль
+python ci_checks.py                 # всё; issues, если есть токен
+```
+
+Деплой CI не трогает: Render сам забирает `main`.
+
 ## Что удалено при переходе на модули
 
 Персонаж и общая LLM-логика (`kate_common.py`, `l6.py`, `l6_tg.py`) удалены:
