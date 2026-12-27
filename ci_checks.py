@@ -77,6 +77,7 @@ class Report:
     error: str = ""
     issue_url: str = ""
     issue_error: str = ""
+    issue_state: str = ""
 
     @property
     def ok(self) -> bool:
@@ -492,7 +493,12 @@ def _ensure_label(owner: str, repo: str, token: str) -> str:
 
 
 def update_issue(report: Report, token: str, run_url: str) -> None:
-    """Создаёт или обновляет одно живое issue с меткой ci в репозитории модуля."""
+    """Заводит issue при провале и закрывает его, когда модуль снова зелёный.
+
+    Красный прогон: одно живое issue с меткой ci (создаётся или открывается
+    заново). Зелёный прогон: существующее issue обновляется и закрывается;
+    если issue ещё не было — ничего не создаётся.
+    """
     slug = _github_slug(report.repo)
     if slug is None:
         report.issue_error = "ссылка не на github.com — issue пропущено"
@@ -501,6 +507,7 @@ def update_issue(report: Report, token: str, run_url: str) -> None:
     owner, repo = slug
     title = ISSUE_TITLE.format(key=report.key)
     body = _issue_body(report, run_url)
+    wanted_state = "open" if not report.ok else "closed"
 
     label_error = _ensure_label(owner, repo, token)
 
@@ -522,14 +529,19 @@ def update_issue(report: Report, token: str, run_url: str) -> None:
 
     if existing is not None:
         number = existing.get("number")
-        payload = {"body": body, "state": "open"}
+        payload = {"body": body, "state": wanted_state}
         status, answer = _api(
             "PATCH", f"/repos/{owner}/{repo}/issues/{number}", token, payload
         )
         if status == 200:
             report.issue_url = answer.get("html_url") or existing.get("html_url") or ""
+            report.issue_state = wanted_state
         else:
             report.issue_error = f"не удалось обновить issue: {status} {answer.get('message')}"
+        return
+
+    if report.ok:
+        # Зелёный прогон без прошлых провалов — issue не заводим.
         return
 
     status, answer = _api(
@@ -540,6 +552,7 @@ def update_issue(report: Report, token: str, run_url: str) -> None:
     )
     if status == 201:
         report.issue_url = answer.get("html_url") or ""
+        report.issue_state = "open"
     else:
         detail = answer.get("message") or ""
         if label_error:
@@ -568,7 +581,8 @@ def _print_summary(reports: list[Report], core_results: list[CheckResult]) -> No
         if report.error:
             print(f"  ошибка: {_tail(report.error)}", flush=True)
         if report.issue_url:
-            print(f"  issue: {report.issue_url}", flush=True)
+            state = "закрыто" if report.issue_state == "closed" else "открыто"
+            print(f"  issue ({state}): {report.issue_url}", flush=True)
         if report.issue_error:
             print(f"  issue не создано: {report.issue_error}", flush=True)
 
