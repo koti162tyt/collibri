@@ -49,6 +49,10 @@ modules:
     - repo: https://github.com/koti162tyt/collibri-tg.git
     - repo: https://github.com/koti162tyt/collibri-ds.git
     - repo: https://github.com/koti162tyt/collibri-library.git
+    - repo: https://github.com/koti162tyt/collibri-scheduler.git
+    - repo: https://github.com/koti162tyt/collibri-notify.git
+    - repo: https://github.com/koti162tyt/collibri-watchdog.git
+    - repo: https://github.com/koti162tyt/collibri-assistant.git
 # Каталог клонов модулей: по умолчанию modules/ внутри проекта.
 # Каталог исключён из git — клоны живут рядом с кодом, но не в коммитах.
 # Переопределяется переменной окружения BOT_MODULES_DIR.
